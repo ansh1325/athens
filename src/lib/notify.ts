@@ -1,6 +1,13 @@
 import nodemailer from "nodemailer";
 import { PortalConfig } from "./config";
-import { escapeHtml, normalizeUsE164, stripHeaderInjection, ValidatedPhoto } from "./security";
+import {
+  escapeHtml,
+  isReservedTestEmail,
+  isReservedTestPhone,
+  normalizeUsE164,
+  stripHeaderInjection,
+  ValidatedPhoto,
+} from "./security";
 
 export interface DispatchSubmission {
   dispatchId: string;
@@ -35,9 +42,9 @@ export async function sendTwilioSms(
   if (!toE164) {
     return { ok: false, mode: "error", detail: "Invalid destination phone number" };
   }
-  if (!cfg.twilioSid || !cfg.twilioAuthToken || !fromE164) {
+  if (cfg.dryRun || isReservedTestPhone(toE164) || !cfg.twilioSid || !cfg.twilioAuthToken || !fromE164) {
     console.info(`[DISPATCH][SMS][DRY_RUN] to=${toE164} body=${JSON.stringify(bodyText.slice(0, 140))}`);
-    return { ok: false, mode: "dry_run", detail: "Twilio credentials not configured yet" };
+    return { ok: false, mode: "dry_run", detail: "Twilio dry-run / test recipient or unconfigured" };
   }
 
   const ac = new AbortController();
@@ -81,7 +88,7 @@ async function sendViaResend(
   htmlBody: string,
   sub: DispatchSubmission
 ): Promise<boolean> {
-  if (!cfg.resendApiKey) return false;
+  if (cfg.dryRun || isReservedTestEmail(toEmail) || !cfg.resendApiKey) return false;
   const fromAddr = cfg.resendFromEmail || "Dispatch Alerts <onboarding@resend.dev>";
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 7500);
@@ -130,7 +137,8 @@ async function sendViaSmtp(
   htmlBody: string,
   sub: DispatchSubmission
 ): Promise<number> {
-  if (!cfg.smtpUser || !cfg.smtpPass || recipients.length === 0) return 0;
+  const safeRecipients = recipients.filter((rcpt) => !isReservedTestEmail(rcpt));
+  if (cfg.dryRun || !cfg.smtpUser || !cfg.smtpPass || safeRecipients.length === 0) return 0;
   const transporter = nodemailer.createTransport({
     host: cfg.smtpHost,
     port: cfg.smtpPort,
@@ -152,7 +160,7 @@ async function sendViaSmtp(
       : undefined;
 
   const sends = await Promise.allSettled(
-    recipients.map((rcpt) =>
+    safeRecipients.map((rcpt) =>
       transporter.sendMail({
         from: `"${stripHeaderInjection(cfg.companyName, 60)} Dispatch" <${cfg.smtpUser}>`,
         to: rcpt,
@@ -170,7 +178,7 @@ async function sendViaSmtp(
       sent += 1;
     } else {
       console.error(
-        `[DISPATCH][SMTP][ERR] to=${recipients[i]} err=${
+        `[DISPATCH][SMTP][ERR] to=${safeRecipients[i]} err=${
           res.reason instanceof Error ? res.reason.message : String(res.reason)
         }`
       );
@@ -185,7 +193,7 @@ export async function sendViaTelegramText(
   targetChatIds?: string[]
 ): Promise<boolean> {
   const chats = targetChatIds ?? Array.from(new Set([...cfg.telegramChatIds, ...(cfg.adminTelegramChatId ? [cfg.adminTelegramChatId] : [])]));
-  if (!cfg.telegramBotToken || chats.length === 0) return false;
+  if (cfg.dryRun || !cfg.telegramBotToken || chats.length === 0) return false;
   const base = `https://api.telegram.org/bot${encodeURIComponent(cfg.telegramBotToken)}`;
   const results = await Promise.allSettled(
     chats.map(async (chatId) => {
@@ -224,7 +232,7 @@ async function sendViaTelegram(
   captionText: string
 ): Promise<boolean> {
   const chats = Array.from(new Set([...cfg.telegramChatIds, ...(cfg.adminTelegramChatId ? [cfg.adminTelegramChatId] : [])]));
-  if (!cfg.telegramBotToken || chats.length === 0) return false;
+  if (cfg.dryRun || !cfg.telegramBotToken || chats.length === 0) return false;
   if (sub.photos.length === 0) {
     return sendViaTelegramText(cfg, captionText, chats);
   }
@@ -376,30 +384,33 @@ export async function dispatchToTeam(
   // If BOTH Resend (with custom verified domain OR any key) and Gmail SMTP are configured:
   // - Prefer Resend first when RESEND_FROM_EMAIL is set (fast HTTPS edge API), with automatic fallback to Gmail SMTP.
   // - Otherwise try Gmail SMTP first (works for external addresses with no custom domain), with automatic fallback to Resend!
+  const liveTechPhones = cfg.techPhones.filter((p) => !isReservedTestPhone(p));
+  const liveDispatchEmails = cfg.dispatchEmails.filter((e) => !isReservedTestEmail(e));
+  const hasSmtp = Boolean(!cfg.dryRun && liveDispatchEmails.length > 0 && cfg.smtpUser && cfg.smtpPass);
+  const hasResend = Boolean(!cfg.dryRun && liveDispatchEmails.length > 0 && cfg.resendApiKey);
+
   const emailJob = (async () => {
     let emailsDelivered = 0;
     let usedSmtp = false;
     let usedResend = false;
-    const hasSmtp = Boolean(cfg.dispatchEmails.length > 0 && cfg.smtpUser && cfg.smtpPass);
-    const hasResend = Boolean(cfg.dispatchEmails.length > 0 && cfg.resendApiKey);
 
     if (hasResend && (cfg.resendFromEmail || !hasSmtp)) {
       usedResend = true;
       const resArr = await Promise.allSettled(
-        cfg.dispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
+        liveDispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
       );
       emailsDelivered = resArr.filter((r) => r.status === "fulfilled" && r.value).length;
     }
 
     if (emailsDelivered === 0 && hasSmtp) {
       usedSmtp = true;
-      emailsDelivered = await sendViaSmtp(cfg, cfg.dispatchEmails, emailSubject, textBody, htmlBody, sub);
+      emailsDelivered = await sendViaSmtp(cfg, liveDispatchEmails, emailSubject, textBody, htmlBody, sub);
     }
 
     if (emailsDelivered === 0 && hasResend && !usedResend) {
       usedResend = true;
       const resArr = await Promise.allSettled(
-        cfg.dispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
+        liveDispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
       );
       emailsDelivered = resArr.filter((r) => r.status === "fulfilled" && r.value).length;
     }
@@ -413,7 +424,7 @@ export async function dispatchToTeam(
   const smsJob = Promise.allSettled(cfg.techPhones.map((ph) => sendTwilioSms(cfg, ph, smsText)));
   const telegramJob = sendViaTelegram(cfg, sub, telegramText);
   const pushJob = (async () => {
-    if (!cfg.ntfyTopic) return false;
+    if (cfg.dryRun || !cfg.ntfyTopic) return false;
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), 5000);
     try {
@@ -449,15 +460,13 @@ export async function dispatchToTeam(
   }
 
   const smsLiveConfigured = Boolean(
-    cfg.techPhones.length > 0 && cfg.twilioSid && cfg.twilioAuthToken && normalizeUsE164(cfg.twilioFromNumber)
+    !cfg.dryRun && liveTechPhones.length > 0 && cfg.twilioSid && cfg.twilioAuthToken && normalizeUsE164(cfg.twilioFromNumber)
   );
-  const emailLiveConfigured = Boolean(
-    cfg.dispatchEmails.length > 0 && ((cfg.smtpUser && cfg.smtpPass) || cfg.resendApiKey)
-  );
+  const emailLiveConfigured = hasSmtp || hasResend;
   const telegramLiveConfigured = Boolean(
-    cfg.telegramBotToken && (cfg.telegramChatIds.length > 0 || cfg.adminTelegramChatId)
+    !cfg.dryRun && cfg.telegramBotToken && (cfg.telegramChatIds.length > 0 || cfg.adminTelegramChatId)
   );
-  const pushLiveConfigured = Boolean(cfg.ntfyTopic);
+  const pushLiveConfigured = Boolean(!cfg.dryRun && cfg.ntfyTopic);
 
   const hasLiveChannel =
     smsLiveConfigured || emailLiveConfigured || telegramLiveConfigured || pushLiveConfigured;

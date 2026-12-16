@@ -87,6 +87,33 @@ export function parseEmailList(raw: unknown): string[] {
   return out;
 }
 
+export function isReservedTestEmail(email: unknown): boolean {
+  const em = String(email ?? "").trim().toLowerCase();
+  const dom = em.split("@", 2)[1] || "";
+  if (!dom) return true;
+  if (
+    dom === "example.com" ||
+    dom === "example.org" ||
+    dom === "example.net" ||
+    dom.endsWith(".example") ||
+    dom.endsWith(".invalid") ||
+    dom.endsWith(".test") ||
+    dom.endsWith(".localhost")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isReservedTestPhone(e164: unknown): boolean {
+  const digits = String(e164 ?? "").replace(/\D/g, "");
+  // NANP fictional drama numbers 555-0100 through 555-0199
+  if (digits.length === 11 && digits.startsWith("1") && digits.slice(4, 9) === "55501") {
+    return true;
+  }
+  return false;
+}
+
 export function detectImageMimeAndValidate(buf: Buffer): { ok: true; mime: string; ext: string } | { ok: false; error: string } {
   if (!Buffer.isBuffer(buf) || buf.length === 0) {
     return { ok: false, error: "Empty image buffer" };

@@ -38,8 +38,21 @@ async function main() {
       NEXT_PUBLIC_CITY_LABEL: "Athens, GA",
       NEXT_PUBLIC_OFFICE_PHONE: "(706) 555-0194",
       PUBLIC_BASE_URL: BASE,
+      DISPATCH_DRY_RUN: "true",
       TECH_PHONES: "+17065550101,+17065550102",
       DISPATCH_EMAILS: "dispatch@athens.example,owner@athens.example",
+      SMTP_HOST: "",
+      SMTP_USER: "",
+      SMTP_PASS: "",
+      RESEND_API_KEY: "",
+      RESEND_FROM_EMAIL: "",
+      TELEGRAM_BOT_TOKEN: "",
+      TELEGRAM_CHAT_ID: "",
+      ADMIN_TELEGRAM_CHAT_ID: "",
+      TWILIO_ACCOUNT_SID: "",
+      TWILIO_FROM_NUMBER: "",
+      TWILIO_PHONE_NUMBER: "",
+      NTFY_TOPIC: "",
       TWILIO_AUTH_TOKEN: TEST_TWILIO_TOKEN,
       VERIFY_TWILIO_SIGNATURE: "true",
       DIRECT_MISSED_CALL_MODE: "true",
@@ -80,6 +93,9 @@ async function main() {
     assert.equal(rHealth.status, 200);
     const healthJson = await rHealth.json();
     assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.dryRun, true);
+    assert.equal(healthJson.emailConfigured, false);
+    assert.equal(healthJson.smsConfigured, false);
     assert.equal(healthJson.techRecipientsCount, 2);
     assert.equal(healthJson.emailRecipientsCount, 2);
     assert.equal("twilioAuthToken" in healthJson, false);
@@ -150,7 +166,9 @@ async function main() {
     assert.match(goodJson.dispatchId, /^DSP-/);
     assert.equal(goodJson.delivery.photosCount, 2);
     assert.equal(goodJson.delivery.smsAttempted, 2);
+    assert.equal(goodJson.delivery.smsDelivered, 0);
     assert.equal(goodJson.delivery.emailsAttempted, 2);
+    assert.equal(goodJson.delivery.emailsDelivered, 0);
     assert.equal(goodJson.delivery.telegramDelivered, false);
 
     // 5b. Exceeding maximum 4 photos is rejected with 400

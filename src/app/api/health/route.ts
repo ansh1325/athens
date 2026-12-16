@@ -6,10 +6,11 @@ export async function GET() {
   return NextResponse.json(
     {
       ok: true,
+      dryRun: cfg.dryRun,
       company: cfg.companyName,
       city: cfg.cityLabel,
-      emailConfigured: Boolean((cfg.smtpUser && cfg.smtpPass) || cfg.resendApiKey),
-      smsConfigured: Boolean(cfg.twilioSid && cfg.twilioAuthToken && cfg.twilioFromNumber),
+      emailConfigured: !cfg.dryRun && Boolean((cfg.smtpUser && cfg.smtpPass) || cfg.resendApiKey),
+      smsConfigured: !cfg.dryRun && Boolean(cfg.twilioSid && cfg.twilioAuthToken && cfg.twilioFromNumber),
       techRecipientsCount: cfg.techPhones.length,
       emailRecipientsCount: cfg.dispatchEmails.length,
     },

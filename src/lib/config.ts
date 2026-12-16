@@ -2,6 +2,7 @@ import { parseEmailList, parsePhoneList, sanitizeImageUrl, stripHeaderInjection 
 
 export interface PortalConfig {
   clientSlug: string;
+  dryRun: boolean;
   companyName: string;
   cityLabel: string;
   officePhone: string;
@@ -91,6 +92,7 @@ export function getPortalConfig(slugInput?: unknown): PortalConfig {
 
   const base: PortalConfig = {
     clientSlug: cleanSlug || "default",
+    dryRun: (process.env.DISPATCH_DRY_RUN || "false").toLowerCase() === "true",
     companyName: (process.env.NEXT_PUBLIC_COMPANY_NAME || "Athens Plumbing & Well Service").trim(),
     cityLabel: (process.env.NEXT_PUBLIC_CITY_LABEL || "Athens, GA").trim(),
     officePhone: (process.env.NEXT_PUBLIC_OFFICE_PHONE || "(706) 555-0194").trim(),
