@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { claimMissedCallSmsSlot, getRecentSubmission } from "@/lib/callState";
 import { getPortalConfig } from "@/lib/config";
 import { sendTwilioSms, sendViaTelegramText } from "@/lib/notify";
 import { escapeXml, normalizeUsE164, verifyTwilioSignature } from "@/lib/security";
-
-const RECENT_CALL_SMS = new Map<string, number>();
 
 export async function POST(req: NextRequest) {
   const clientParam = req.nextUrl.searchParams.get("client") || "";
@@ -60,30 +59,76 @@ export async function POST(req: NextRequest) {
     const pagePath = cfg.clientSlug !== "default" ? `/intake/${encodeURIComponent(cfg.clientSlug)}` : "/";
 
     if (callerE164) {
-      const now = Date.now();
-      const dedupKey = `${cfg.clientSlug}:${callerE164}`;
-      const prevTs = RECENT_CALL_SMS.get(dedupKey) || 0;
-      if (now - prevTs >= 60_000) {
-        RECENT_CALL_SMS.set(dedupKey, now);
-        if (RECENT_CALL_SMS.size > 1000) {
-          for (const [k, ts] of RECENT_CALL_SMS.entries()) {
-            if (now - ts > 120_000) RECENT_CALL_SMS.delete(k);
-          }
+      const lineTag = forwardedFrom || req.nextUrl.searchParams.get("line") || "";
+      const recentSub = getRecentSubmission(cfg.clientSlug, callerE164, true);
+
+      if (recentSub) {
+        // Homeowner already submitted the intake form recently — DO NOT re-send the form link.
+        // Instead reassure them by voice and escalate an immediate callback alert to the crew.
+        const urgentAlert =
+          `[URGENT REPEAT CALL AFTER SUBMIT] ${cfg.companyName}${lineTag ? ` (Line: ${lineTag})` : ""} | ` +
+          `Caller: ${callerE164} | Ticket: ${recentSub.dispatchId} (${recentSub.address}) | ` +
+          `Repeat Call #${recentSub.repeatCallsAfterSubmit} — CALL BACK NOW.`;
+
+        const urgentTasks: Promise<unknown>[] = cfg.techPhones.map((techPhone) =>
+          sendTwilioSms(cfg, techPhone, urgentAlert)
+        );
+        if (cfg.telegramChatIds.length > 0) {
+          urgentTasks.push(sendViaTelegramText(cfg, urgentAlert));
         }
-        const intakeLink = `${baseUrl}${pagePath}?phone=${encodeURIComponent(callerRaw)}`;
-        // Strict GSM-7 ASCII (no smart dashes/emojis) for reliable 1-2 segment Twilio delivery + STOP compliance
-        const lineTag = forwardedFrom || req.nextUrl.searchParams.get("line") || "";
-        const smsBody =
-          `Hi, this is ${cfg.companyName} Dispatch. ` +
-          `Sorry we missed your call - tap here to send your address and photo(s) so our on-call tech can respond fast: ${intakeLink} Reply STOP to opt out.`;
-        const smsRes = await sendTwilioSms(cfg, callerE164, smsBody);
         if (cfg.logMissedCallsToAdmin && cfg.adminTelegramChatId) {
-          await sendViaTelegramText(
-            cfg,
-            `[MISSED CALL CAUGHT] ${cfg.companyName}${lineTag ? ` (Line: ${lineTag})` : ""} | Caller: ${callerE164} | Auto-SMS: ${smsRes.ok ? "SENT" : smsRes.mode}`,
-            [cfg.adminTelegramChatId]
-          );
+          urgentTasks.push(sendViaTelegramText(cfg, urgentAlert, [cfg.adminTelegramChatId]));
         }
+        await Promise.allSettled(urgentTasks);
+
+        const safeAddr = escapeXml(recentSub.address);
+        const twiml = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Say voice="Polly.Matthew">Thanks for calling ${safeCompany}. We already have your ticket and photos for ${safeAddr} with our on-call technician right now, and we just escalated an urgent callback alert so someone reaches out to you immediately.</Say>
+</Response>`;
+        return new NextResponse(twiml, {
+          status: 200,
+          headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "no-store" },
+        });
+      }
+
+      const smsSlot = claimMissedCallSmsSlot(cfg.clientSlug, callerE164);
+      if (!smsSlot.allowed) {
+        // Caller redialed within the 20-minute window before submitting — avoid texting duplicate link
+        const repeatAlert =
+          `[REPEAT MISSED CALL] ${cfg.companyName}${lineTag ? ` (Line: ${lineTag})` : ""} | ` +
+          `Caller: ${callerE164} | Attempt #${smsSlot.callCount} in 20m (intake link already sent; no duplicate SMS).`;
+        const repeatTasks: Promise<unknown>[] = [];
+        if (cfg.telegramChatIds.length > 0) {
+          repeatTasks.push(sendViaTelegramText(cfg, repeatAlert));
+        }
+        if (cfg.logMissedCallsToAdmin && cfg.adminTelegramChatId) {
+          repeatTasks.push(sendViaTelegramText(cfg, repeatAlert, [cfg.adminTelegramChatId]));
+        }
+        await Promise.allSettled(repeatTasks);
+
+        const twiml = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Say voice="Polly.Matthew">Thanks for calling ${safeCompany} again. We texted your mobile a moment ago with a quick link for your address and photos. Please tap that link in your text messages—once you hit send, our on-call crew gets alerted immediately.</Say>
+</Response>`;
+        return new NextResponse(twiml, {
+          status: 200,
+          headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "no-store" },
+        });
+      }
+
+      const intakeLink = `${baseUrl}${pagePath}?phone=${encodeURIComponent(callerRaw)}`;
+      // Strict GSM-7 ASCII (no smart dashes/emojis) for reliable 1-2 segment Twilio delivery + STOP compliance
+      const smsBody =
+        `Hi, this is ${cfg.companyName} Dispatch. ` +
+        `Sorry we missed your call - tap here to send your address and photo(s) so our on-call tech can respond fast: ${intakeLink} Reply STOP to opt out.`;
+      const smsRes = await sendTwilioSms(cfg, callerE164, smsBody);
+      if (cfg.logMissedCallsToAdmin && cfg.adminTelegramChatId) {
+        await sendViaTelegramText(
+          cfg,
+          `[MISSED CALL CAUGHT] ${cfg.companyName}${lineTag ? ` (Line: ${lineTag})` : ""} | Caller: ${callerE164} | Auto-SMS: ${smsRes.ok ? "SENT" : smsRes.mode}`,
+          [cfg.adminTelegramChatId]
+        );
       }
 
       const twiml = `<?xml version="1.0" encoding="UTF-8"?>

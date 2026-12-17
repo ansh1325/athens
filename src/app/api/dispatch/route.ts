@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { recordSubmission } from "@/lib/callState";
 import { getPortalConfig } from "@/lib/config";
 import { dispatchToTeam } from "@/lib/notify";
 import {
@@ -127,6 +128,8 @@ export async function POST(req: NextRequest) {
       { status: 503, headers: { "Cache-Control": "no-store" } }
     );
   }
+
+  recordSubmission(cfg.clientSlug, e164, dispatchId, address);
 
   return NextResponse.json(
     {

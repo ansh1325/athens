@@ -331,18 +331,24 @@ export default function DispatchForm({
           </p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 text-xs text-slate-400 leading-relaxed">
-          An on-call technician is reviewing your info and will call{" "}
-          <span className="text-emerald-400 font-bold">{phone}</span> shortly to confirm ETA.
+        <div className="p-4 rounded-2xl bg-emerald-950/30 border border-emerald-500/30 text-xs text-slate-300 leading-relaxed space-y-1">
+          <div className="font-bold text-emerald-300">No need to call again — your crew has everything</div>
+          <div>
+            An on-call technician is reviewing ticket <span className="font-semibold text-white">{submittedId}</span> and
+            will call <span className="text-emerald-400 font-bold">{phone}</span> shortly to confirm ETA.
+          </div>
         </div>
 
-        <a
-          href={officeTelHref}
-          className="flex items-center justify-center gap-2 w-full py-3.5 bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm rounded-2xl border border-slate-700 transition"
-        >
-          <Phone className="w-4 h-4 text-emerald-400" />
-          Need Immediate Voice Help? Call {officePhone}
-        </a>
+        <div className="pt-1 text-xs text-slate-500">
+          Active safety hazard (water still gushing)?{" "}
+          <a
+            href={officeTelHref}
+            className="inline-flex items-center gap-1 text-slate-300 hover:text-white underline font-semibold transition"
+          >
+            <Phone className="w-3 h-3 text-emerald-400" />
+            Call {officePhone}
+          </a>
+        </div>
       </div>
     );
   }
@@ -480,16 +486,29 @@ export default function DispatchForm({
         </div>
 
         <div>
-          <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
-            Quick Notes (Optional)
+          <label
+            htmlFor="problem-notes"
+            className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5"
+          >
+            <span>Describe Your Problem</span>
+            <span className={waterSource === "Other Urgent Repair" ? "text-blue-400 normal-case font-semibold" : "text-slate-500 normal-case font-normal"}>
+              {waterSource === "Other Urgent Repair" ? "Tell us what happened" : "Optional details"}
+            </span>
           </label>
           <textarea
-            rows={2}
+            id="problem-notes"
+            rows={waterSource === "Other Urgent Repair" ? 3 : 2}
             maxLength={400}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder="e.g. Shutoff valve turned off, water in crawlspace or kitchen"
-            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none resize-none"
+            placeholder={
+              waterSource === "Other Urgent Repair"
+                ? "Briefly describe what happened, where the issue is, and whether the water valve is off..."
+                : "e.g. Shutoff valve turned off, water in crawlspace or kitchen (optional)"
+            }
+            className={`w-full bg-slate-900 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none resize-none border ${
+              waterSource === "Other Urgent Repair" ? "border-blue-500/70 ring-1 ring-blue-500/30" : "border-slate-700"
+            }`}
           />
         </div>
 

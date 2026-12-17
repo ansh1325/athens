@@ -237,6 +237,7 @@ async function main() {
     assert.match(slugHtml, /Next Plumber Co/);
     assert.match(slugHtml, /Take Live Photo/);
     assert.match(slugHtml, /Upload Photos/);
+    assert.match(slugHtml, /Describe Your Problem/);
     assert.doesNotMatch(slugHtml, /javascript:alert/);
 
     const rSlugPriv = await fetch(`${BASE}/privacy?client=next-plumber`);
@@ -290,7 +291,56 @@ async function main() {
     assert.equal(rReply.status, 200);
     assert.match(await rReply.text(), /our on-call tech has been alerted/);
 
-    console.log("ALL VERIFICATION CHECKS PASSED (18/18)");
+    // 10. Delicate repeat-call protection: pre-submit 20m SMS cooldown + post-submit urgent callback bypass
+    const repeatPath = "/api/twilio/missed-call?mode=missed";
+    const repeatParams1 = { From: "+17065550166", CallStatus: "no-answer" };
+    const repeatSig1 = signTwilio(TEST_TWILIO_TOKEN, `${BASE}${repeatPath}`, repeatParams1);
+    const rFirstMissed = await fetch(`${BASE}${repeatPath}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "x-twilio-signature": repeatSig1 },
+      body: new URLSearchParams(repeatParams1).toString(),
+    });
+    assert.equal(rFirstMissed.status, 200);
+    assert.match(await rFirstMissed.text(), /just texted a quick link/);
+
+    const rSecondMissed = await fetch(`${BASE}${repeatPath}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "x-twilio-signature": repeatSig1 },
+      body: new URLSearchParams(repeatParams1).toString(),
+    });
+    assert.equal(rSecondMissed.status, 200);
+    const secondXml = await rSecondMissed.text();
+    assert.match(secondXml, /texted your mobile a moment ago/);
+    assert.doesNotMatch(secondXml, /just texted a quick link/);
+
+    const rSub = await fetch(`${BASE}/api/dispatch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-forwarded-for": "10.0.0.55" },
+      body: JSON.stringify({
+        phone: "(706) 555-0155",
+        address: "880 Prince Ave, Athens, GA",
+        waterSource: "Other Urgent Repair",
+        notes: "Main valve leak under sink",
+      }),
+    });
+    assert.equal(rSub.status, 200);
+    const subJson = await rSub.json();
+    assert.equal(subJson.ok, true);
+
+    const postSubParams = { From: "+17065550155", CallStatus: "no-answer" };
+    const postSubSig = signTwilio(TEST_TWILIO_TOKEN, `${BASE}${repeatPath}`, postSubParams);
+    const rPostSubCall = await fetch(`${BASE}${repeatPath}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "x-twilio-signature": postSubSig },
+      body: new URLSearchParams(postSubParams).toString(),
+    });
+    assert.equal(rPostSubCall.status, 200);
+    const postSubXml = await rPostSubCall.text();
+    assert.match(postSubXml, /already have your ticket and photos/);
+    assert.match(postSubXml, /escalated an urgent callback/);
+    assert.doesNotMatch(postSubXml, /just texted a quick link/);
+
+    console.log("ALL VERIFICATION CHECKS PASSED (20/20)");
   } finally {
     if (process.platform === "win32" && srv.pid) {
       spawnSync("taskkill", ["/pid", String(srv.pid), "/T", "/F"], { stdio: "ignore" });
