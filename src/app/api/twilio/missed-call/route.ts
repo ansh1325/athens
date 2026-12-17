@@ -67,7 +67,7 @@ export async function POST(req: NextRequest) {
         // Instead reassure them by voice and escalate an immediate callback alert to the crew.
         const urgentAlert =
           `[URGENT REPEAT CALL AFTER SUBMIT] ${cfg.companyName}${lineTag ? ` (Line: ${lineTag})` : ""} | ` +
-          `Caller: ${callerE164} | Ticket: ${recentSub.dispatchId} (${recentSub.address}) | ` +
+          `Caller: ${callerE164} | Address: ${recentSub.address} | ` +
           `Repeat Call #${recentSub.repeatCallsAfterSubmit} — CALL BACK NOW.`;
 
         const urgentTasks: Promise<unknown>[] = cfg.techPhones.map((techPhone) =>
@@ -84,7 +84,7 @@ export async function POST(req: NextRequest) {
         const safeAddr = escapeXml(recentSub.address);
         const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Say voice="Polly.Matthew">Thanks for calling ${safeCompany}. We already have your ticket and photos for ${safeAddr} with our on-call technician right now, and we just escalated an urgent callback alert so someone reaches out to you immediately.</Say>
+  <Say voice="Polly.Matthew">Thanks for calling ${safeCompany}. We already received your address and details for ${safeAddr} and passed them to our on-call technician. We just escalated an urgent callback alert so someone reaches out to you immediately.</Say>
 </Response>`;
         return new NextResponse(twiml, {
           status: 200,

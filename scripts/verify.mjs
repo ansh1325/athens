@@ -336,7 +336,7 @@ async function main() {
     });
     assert.equal(rPostSubCall.status, 200);
     const postSubXml = await rPostSubCall.text();
-    assert.match(postSubXml, /already have your ticket and photos/);
+    assert.match(postSubXml, /already received your address and details/);
     assert.match(postSubXml, /escalated an urgent callback/);
     assert.doesNotMatch(postSubXml, /just texted a quick link/);
 

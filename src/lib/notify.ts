@@ -52,7 +52,7 @@ export async function sendTwilioSms(
   }
 
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 7500);
+  const timer = setTimeout(() => ac.abort(), 6000);
   try {
     const endpoint = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(cfg.twilioSid)}/Messages.json`;
     const auth = Buffer.from(`${cfg.twilioSid}:${cfg.twilioAuthToken}`, "utf8").toString("base64");
@@ -95,7 +95,7 @@ async function sendViaResend(
   if (cfg.dryRun || isReservedTestEmail(toEmail) || !cfg.resendApiKey) return { ok: false };
   const fromAddr = cfg.resendFromEmail || "Dispatch Alerts <onboarding@resend.dev>";
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 7500);
+  const timer = setTimeout(() => ac.abort(), 6000);
   try {
     const payload: Record<string, unknown> = {
       from: fromAddr,
@@ -159,9 +159,9 @@ async function sendViaSmtp(
     port: cfg.smtpPort,
     secure: cfg.smtpPort === 465,
     auth: { user: cfg.smtpUser, pass: cfg.smtpPass },
-    connectionTimeout: 5500,
-    greetingTimeout: 5500,
-    socketTimeout: 6500,
+    connectionTimeout: 4000,
+    greetingTimeout: 4000,
+    socketTimeout: 5500,
   });
 
   const attachments =
@@ -343,7 +343,7 @@ export async function dispatchToTeam(
   // Strict GSM-7 ASCII (no emojis / smart dashes / URLs) keeps Twilio crew SMS inside minimal segments & zero spam filtering
   // Using E.164 (+1...) makes phone numbers one-tap dialable in iOS Messages & Telegram
   const smsText = [
-    `[${sub.dispatchId}] EMERGENCY LEAD - ${safeCompany}`,
+    `URGENT LEAD - ${safeCompany}`,
     `Issue: ${safeSource}`,
     `Addr: ${safeAddr}`,
     `Call: ${e164Phone}`,
@@ -361,7 +361,6 @@ export async function dispatchToTeam(
   );
 
   const textBody = [
-    `ID: ${sub.dispatchId}`,
     `Company: ${safeCompany}`,
     `Emergency Type: ${safeSource}`,
     `Address: ${safeAddr}`,
@@ -378,7 +377,7 @@ export async function dispatchToTeam(
   const telClean = normalizeUsE164(safeCaller) || safeCaller.replace(/[^\d+]/g, "");
   const htmlBody = `
   <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;background:#0f172a;color:#f8fafc;padding:24px;border-radius:14px;">
-    <div style="display:inline-block;background:#ef4444;color:#fff;font-weight:700;font-size:12px;padding:4px 10px;border-radius:999px;letter-spacing:0.5px;">NEW EMERGENCY DISPATCH • ${escapeHtml(sub.dispatchId)}</div>
+    <div style="display:inline-block;background:#ef4444;color:#fff;font-weight:700;font-size:12px;padding:4px 10px;border-radius:999px;letter-spacing:0.5px;">NEW EMERGENCY LEAD</div>
     <h2 style="margin:12px 0 4px;color:#ffffff;">${escapeHtml(safeSource)}</h2>
     <p style="margin:0 0 18px;color:#94a3b8;font-size:13px;">${escapeHtml(safeCompany)}</p>
     <table style="width:100%;border-collapse:collapse;background:#1e293b;border-radius:10px;overflow:hidden;font-size:14px;">

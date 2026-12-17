@@ -321,7 +321,7 @@ export default function DispatchForm({
         </div>
         <div className="space-y-1.5">
           <div className="inline-block px-3 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-xs font-bold tracking-wider uppercase border border-emerald-500/30">
-            Ticket {submittedId}
+            Request Sent &bull; Dispatch Notified
           </div>
           <h1 className="text-2xl font-black text-white">On-Call Crew Alerted</h1>
           <p className="text-sm text-slate-300 leading-relaxed">
@@ -332,10 +332,10 @@ export default function DispatchForm({
         </div>
 
         <div className="p-4 rounded-2xl bg-emerald-950/30 border border-emerald-500/30 text-xs text-slate-300 leading-relaxed space-y-1">
-          <div className="font-bold text-emerald-300">No need to call again — your crew has everything</div>
+          <div className="font-bold text-emerald-300">No need to call again &mdash; your crew has everything</div>
           <div>
-            An on-call technician is reviewing ticket <span className="font-semibold text-white">{submittedId}</span> and
-            will call <span className="text-emerald-400 font-bold">{phone}</span> shortly to confirm ETA.
+            An on-call technician has your info now and will call{" "}
+            <span className="text-emerald-400 font-bold">{phone}</span> shortly to confirm ETA.
           </div>
         </div>
 
