@@ -91,8 +91,8 @@ async function sendViaResend(
   textBody: string,
   htmlBody: string,
   sub: DispatchSubmission
-): Promise<boolean> {
-  if (cfg.dryRun || isReservedTestEmail(toEmail) || !cfg.resendApiKey) return false;
+): Promise<{ ok: boolean; errorDetail?: string }> {
+  if (cfg.dryRun || isReservedTestEmail(toEmail) || !cfg.resendApiKey) return { ok: false };
   const fromAddr = cfg.resendFromEmail || "Dispatch Alerts <onboarding@resend.dev>";
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 7500);
@@ -121,13 +121,22 @@ async function sendViaResend(
     });
     if (!resp.ok) {
       const txt = await resp.text().catch(() => "");
-      console.error(`[DISPATCH][RESEND][ERR] status=${resp.status} err=${txt.slice(0, 200)}`);
-      return false;
+      let msg = txt.slice(0, 220);
+      try {
+        const parsed = JSON.parse(txt) as { message?: string };
+        if (parsed?.message) msg = String(parsed.message).slice(0, 220);
+      } catch {
+        // plain text error response
+      }
+      const errorDetail = `Resend -> ${toEmail} HTTP ${resp.status}: ${msg}`;
+      console.error(`[DISPATCH][RESEND][ERR] ${errorDetail}`);
+      return { ok: false, errorDetail };
     }
-    return true;
+    return { ok: true };
   } catch (err) {
-    console.error(`[DISPATCH][RESEND][EX] err=${err instanceof Error ? err.message : String(err)}`);
-    return false;
+    const errorDetail = `Resend -> ${toEmail}: ${err instanceof Error ? err.message : String(err)}`;
+    console.error(`[DISPATCH][RESEND][EX] ${errorDetail}`);
+    return { ok: false, errorDetail };
   } finally {
     clearTimeout(timer);
   }
@@ -140,9 +149,11 @@ async function sendViaSmtp(
   textBody: string,
   htmlBody: string,
   sub: DispatchSubmission
-): Promise<number> {
+): Promise<{ sent: number; errors: string[] }> {
   const safeRecipients = recipients.filter((rcpt) => !isReservedTestEmail(rcpt));
-  if (cfg.dryRun || !cfg.smtpUser || !cfg.smtpPass || safeRecipients.length === 0) return 0;
+  if (cfg.dryRun || !cfg.smtpUser || !cfg.smtpPass || safeRecipients.length === 0) {
+    return { sent: 0, errors: [] };
+  }
   const transporter = nodemailer.createTransport({
     host: cfg.smtpHost,
     port: cfg.smtpPort,
@@ -176,19 +187,19 @@ async function sendViaSmtp(
     )
   );
   let sent = 0;
+  const errors: string[] = [];
   for (let i = 0; i < sends.length; i += 1) {
     const res = sends[i];
     if (res.status === "fulfilled") {
       sent += 1;
     } else {
-      console.error(
-        `[DISPATCH][SMTP][ERR] to=${safeRecipients[i]} err=${
-          res.reason instanceof Error ? res.reason.message : String(res.reason)
-        }`
-      );
+      const errMsg = res.reason instanceof Error ? res.reason.message : String(res.reason);
+      const detail = `SMTP -> ${safeRecipients[i]}: ${errMsg.slice(0, 180)}`;
+      console.error(`[DISPATCH][SMTP][ERR] ${detail}`);
+      errors.push(detail);
     }
   }
-  return sent;
+  return { sent, errors };
 }
 
 export async function sendViaTelegramText(
@@ -411,6 +422,7 @@ export async function dispatchToTeam(
     let smtpDelivered = 0;
     let usedSmtp = false;
     let usedResend = false;
+    const errors: string[] = [];
 
     if (hasExplicitSplit) {
       const resendTargets = Array.from(
@@ -426,6 +438,7 @@ export async function dispatchToTeam(
         ])
       );
 
+      const failedResendTargets = new Set<string>();
       const jobs: Promise<void>[] = [];
       if (resendCredsReady && resendTargets.length > 0) {
         usedResend = true;
@@ -434,26 +447,43 @@ export async function dispatchToTeam(
           Promise.allSettled(
             resendTargets.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
           ).then((resArr) => {
-            resendDelivered = resArr.filter((r) => r.status === "fulfilled" && r.value).length;
+            resArr.forEach((r, idx) => {
+              if (r.status === "fulfilled" && r.value.ok) {
+                resendDelivered += 1;
+              } else {
+                failedResendTargets.add(resendTargets[idx]);
+                if (r.status === "fulfilled" && r.value.errorDetail) {
+                  errors.push(r.value.errorDetail);
+                }
+              }
+            });
           })
         );
       }
       if (smtpCredsReady && smtpTargets.length > 0) {
         usedSmtp = true;
-        smtpAttempted = smtpTargets.length;
+        smtpAttempted += smtpTargets.length;
         jobs.push(
-          sendViaSmtp(cfg, smtpTargets, emailSubject, textBody, htmlBody, sub).then((cnt) => {
-            smtpDelivered = cnt;
+          sendViaSmtp(cfg, smtpTargets, emailSubject, textBody, htmlBody, sub).then((r) => {
+            smtpDelivered += r.sent;
+            errors.push(...r.errors);
           })
         );
       }
       await Promise.all(jobs);
 
-      // Failover if ONLY RESEND_TO_EMAILS was configured and Resend couldn't deliver
-      if (resendDelivered === 0 && smtpDelivered === 0 && smtpCredsReady && resendTargets.length > 0 && smtpTargets.length === 0) {
+      // Failover production DISPATCH_EMAILS (or single RESEND_TO_EMAILS when no SMTP_BACKUP_EMAILS exists)
+      const failoverTargets = [
+        ...liveDispatchEmails.filter((em) => failedResendTargets.has(em)),
+        ...(smtpTargets.length === 0 && resendDelivered === 0 ? liveResendOverrides.filter((em) => failedResendTargets.has(em)) : []),
+      ].filter((em) => !smtpTargets.includes(em));
+
+      if (smtpCredsReady && failoverTargets.length > 0) {
         usedSmtp = true;
-        smtpAttempted = resendTargets.length;
-        smtpDelivered = await sendViaSmtp(cfg, resendTargets, emailSubject, textBody, htmlBody, sub);
+        smtpAttempted += failoverTargets.length;
+        const rFailover = await sendViaSmtp(cfg, failoverTargets, emailSubject, textBody, htmlBody, sub);
+        smtpDelivered += rFailover.sent;
+        errors.push(...rFailover.errors);
       }
       emailsDelivered = resendDelivered + smtpDelivered;
     } else {
@@ -463,13 +493,21 @@ export async function dispatchToTeam(
         const resArr = await Promise.allSettled(
           liveDispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
         );
-        resendDelivered = resArr.filter((r) => r.status === "fulfilled" && r.value).length;
+        for (const r of resArr) {
+          if (r.status === "fulfilled" && r.value.ok) {
+            resendDelivered += 1;
+          } else if (r.status === "fulfilled" && r.value.errorDetail) {
+            errors.push(r.value.errorDetail);
+          }
+        }
       }
 
       if (resendDelivered === 0 && smtpCredsReady && liveDispatchEmails.length > 0) {
         usedSmtp = true;
         smtpAttempted = liveDispatchEmails.length;
-        smtpDelivered = await sendViaSmtp(cfg, liveDispatchEmails, emailSubject, textBody, htmlBody, sub);
+        const rSmtp = await sendViaSmtp(cfg, liveDispatchEmails, emailSubject, textBody, htmlBody, sub);
+        smtpDelivered = rSmtp.sent;
+        errors.push(...rSmtp.errors);
       }
 
       if (resendDelivered === 0 && smtpDelivered === 0 && resendCredsReady && liveDispatchEmails.length > 0 && !usedResend) {
@@ -478,7 +516,13 @@ export async function dispatchToTeam(
         const resArr = await Promise.allSettled(
           liveDispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
         );
-        resendDelivered = resArr.filter((r) => r.status === "fulfilled" && r.value).length;
+        for (const r of resArr) {
+          if (r.status === "fulfilled" && r.value.ok) {
+            resendDelivered += 1;
+          } else if (r.status === "fulfilled" && r.value.errorDetail) {
+            errors.push(r.value.errorDetail);
+          }
+        }
       }
       emailsDelivered = resendDelivered + smtpDelivered;
     }
@@ -488,7 +532,7 @@ export async function dispatchToTeam(
         `[DISPATCH][EMAIL][DRY_RUN] to=${configuredEmailTargets.join(",")} subject=${JSON.stringify(emailSubject)}`
       );
     }
-    return { emailsDelivered, resendAttempted, resendDelivered, smtpAttempted, smtpDelivered, usedSmtp, usedResend };
+    return { emailsDelivered, resendAttempted, resendDelivered, smtpAttempted, smtpDelivered, usedSmtp, usedResend, errors };
   })();
 
   const smsJob = Promise.allSettled(cfg.techPhones.map((ph) => sendTwilioSms(cfg, ph, smsText)));
@@ -523,6 +567,14 @@ export async function dispatchToTeam(
     telegramJob,
     pushJob,
   ]);
+
+  if (!cfg.dryRun && emailRes.errors.length > 0 && cfg.adminTelegramChatId) {
+    await sendViaTelegramText(
+      cfg,
+      `[EMAIL DELIVERY WARNING] ${safeCompany} (${sub.dispatchId})\n${emailRes.errors.join("\n")}`,
+      [cfg.adminTelegramChatId]
+    ).catch(() => false);
+  }
 
   let smsDelivered = 0;
   for (const r of smsResults) {
