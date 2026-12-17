@@ -94,6 +94,16 @@ export function getPortalConfig(slugInput?: unknown): PortalConfig {
   const overrides = cleanSlug ? loadClientOverrides() : {};
   const ov = cleanSlug ? overrides[cleanSlug] : undefined;
 
+  const rawPublic = (process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
+  const isLocalPublic = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(rawPublic);
+  const vercelHost = (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "").trim().replace(/\/+$/, "");
+  const resolvedPublicBase =
+    rawPublic && !(process.env.VERCEL === "1" && isLocalPublic)
+      ? rawPublic
+      : vercelHost
+      ? `https://${vercelHost}`
+      : "";
+
   const base: PortalConfig = {
     clientSlug: cleanSlug || "default",
     dryRun: (process.env.DISPATCH_DRY_RUN || "false").toLowerCase() === "true",
@@ -101,7 +111,7 @@ export function getPortalConfig(slugInput?: unknown): PortalConfig {
     cityLabel: (process.env.NEXT_PUBLIC_CITY_LABEL || "Athens, GA").trim(),
     officePhone: (process.env.NEXT_PUBLIC_OFFICE_PHONE || "(706) 555-0194").trim(),
     logoUrl: sanitizeImageUrl(process.env.NEXT_PUBLIC_LOGO_URL || ""),
-    publicBaseUrl: (process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, ""),
+    publicBaseUrl: resolvedPublicBase,
     techPhones: parsePhoneList(process.env.TECH_PHONES || ""),
     dispatchEmails: parseEmailList(process.env.DISPATCH_EMAILS || ""),
     resendToEmails: parseEmailList(process.env.RESEND_TO_EMAILS || ""),
