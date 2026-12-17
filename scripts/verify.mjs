@@ -41,6 +41,8 @@ async function main() {
       DISPATCH_DRY_RUN: "true",
       TECH_PHONES: "+17065550101,+17065550102",
       DISPATCH_EMAILS: "dispatch@athens.example,owner@athens.example",
+      RESEND_TO_EMAILS: "",
+      SMTP_BACKUP_EMAILS: "",
       SMTP_HOST: "",
       SMTP_USER: "",
       SMTP_PASS: "",

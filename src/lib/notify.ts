@@ -27,6 +27,10 @@ export interface DispatchDeliveryReport {
   smsMode: "live" | "dry_run" | "unconfigured";
   emailsAttempted: number;
   emailsDelivered: number;
+  resendAttempted: number;
+  resendDelivered: number;
+  smtpAttempted: number;
+  smtpDelivered: number;
   emailMode: "smtp" | "resend" | "smtp+resend" | "dry_run";
   telegramDelivered: boolean;
   pushDelivered: boolean;
@@ -380,45 +384,111 @@ export async function dispatchToTeam(
     </div>
   </div>`;
 
-  // Redundant Email Failover:
-  // If BOTH Resend (with custom verified domain OR any key) and Gmail SMTP are configured:
-  // - Prefer Resend first when RESEND_FROM_EMAIL is set (fast HTTPS edge API), with automatic fallback to Gmail SMTP.
-  // - Otherwise try Gmail SMTP first (works for external addresses with no custom domain), with automatic fallback to Resend!
+  // Email Routing & Failover:
+  // 1. If RESEND_TO_EMAILS / SMTP_BACKUP_EMAILS are explicitly set (split routing/testing),
+  //    route each transport directly to its dedicated target list.
+  // 2. Otherwise use DISPATCH_EMAILS with automatic failover (Resend primary when RESEND_FROM_EMAIL is set -> Gmail SMTP backup).
   const liveTechPhones = cfg.techPhones.filter((p) => !isReservedTestPhone(p));
   const liveDispatchEmails = cfg.dispatchEmails.filter((e) => !isReservedTestEmail(e));
-  const hasSmtp = Boolean(!cfg.dryRun && liveDispatchEmails.length > 0 && cfg.smtpUser && cfg.smtpPass);
-  const hasResend = Boolean(!cfg.dryRun && liveDispatchEmails.length > 0 && cfg.resendApiKey);
+  const liveResendOverrides = cfg.resendToEmails.filter((e) => !isReservedTestEmail(e));
+  const liveSmtpOverrides = cfg.smtpBackupEmails.filter((e) => !isReservedTestEmail(e));
+
+  const configuredEmailTargets = Array.from(
+    new Set([...cfg.dispatchEmails, ...cfg.resendToEmails, ...cfg.smtpBackupEmails])
+  );
+  const hasExplicitSplit = liveResendOverrides.length > 0 || liveSmtpOverrides.length > 0;
+  const smtpCredsReady = Boolean(!cfg.dryRun && cfg.smtpUser && cfg.smtpPass);
+  const resendCredsReady = Boolean(!cfg.dryRun && cfg.resendApiKey);
+
+  const hasSmtp = smtpCredsReady && (liveSmtpOverrides.length > 0 || liveDispatchEmails.length > 0 || liveResendOverrides.length > 0);
+  const hasResend = resendCredsReady && (liveResendOverrides.length > 0 || liveDispatchEmails.length > 0);
 
   const emailJob = (async () => {
     let emailsDelivered = 0;
+    let resendAttempted = 0;
+    let resendDelivered = 0;
+    let smtpAttempted = 0;
+    let smtpDelivered = 0;
     let usedSmtp = false;
     let usedResend = false;
 
-    if (hasResend && (cfg.resendFromEmail || !hasSmtp)) {
-      usedResend = true;
-      const resArr = await Promise.allSettled(
-        liveDispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
+    if (hasExplicitSplit) {
+      const resendTargets = Array.from(
+        new Set([
+          ...liveResendOverrides,
+          ...(cfg.resendFromEmail ? liveDispatchEmails : []),
+        ])
       );
-      emailsDelivered = resArr.filter((r) => r.status === "fulfilled" && r.value).length;
-    }
-
-    if (emailsDelivered === 0 && hasSmtp) {
-      usedSmtp = true;
-      emailsDelivered = await sendViaSmtp(cfg, liveDispatchEmails, emailSubject, textBody, htmlBody, sub);
-    }
-
-    if (emailsDelivered === 0 && hasResend && !usedResend) {
-      usedResend = true;
-      const resArr = await Promise.allSettled(
-        liveDispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
+      const smtpTargets = Array.from(
+        new Set([
+          ...liveSmtpOverrides,
+          ...(!cfg.resendFromEmail ? liveDispatchEmails : []),
+        ])
       );
-      emailsDelivered = resArr.filter((r) => r.status === "fulfilled" && r.value).length;
+
+      const jobs: Promise<void>[] = [];
+      if (resendCredsReady && resendTargets.length > 0) {
+        usedResend = true;
+        resendAttempted = resendTargets.length;
+        jobs.push(
+          Promise.allSettled(
+            resendTargets.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
+          ).then((resArr) => {
+            resendDelivered = resArr.filter((r) => r.status === "fulfilled" && r.value).length;
+          })
+        );
+      }
+      if (smtpCredsReady && smtpTargets.length > 0) {
+        usedSmtp = true;
+        smtpAttempted = smtpTargets.length;
+        jobs.push(
+          sendViaSmtp(cfg, smtpTargets, emailSubject, textBody, htmlBody, sub).then((cnt) => {
+            smtpDelivered = cnt;
+          })
+        );
+      }
+      await Promise.all(jobs);
+
+      // Failover if ONLY RESEND_TO_EMAILS was configured and Resend couldn't deliver
+      if (resendDelivered === 0 && smtpDelivered === 0 && smtpCredsReady && resendTargets.length > 0 && smtpTargets.length === 0) {
+        usedSmtp = true;
+        smtpAttempted = resendTargets.length;
+        smtpDelivered = await sendViaSmtp(cfg, resendTargets, emailSubject, textBody, htmlBody, sub);
+      }
+      emailsDelivered = resendDelivered + smtpDelivered;
+    } else {
+      if (resendCredsReady && liveDispatchEmails.length > 0 && (cfg.resendFromEmail || !smtpCredsReady)) {
+        usedResend = true;
+        resendAttempted = liveDispatchEmails.length;
+        const resArr = await Promise.allSettled(
+          liveDispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
+        );
+        resendDelivered = resArr.filter((r) => r.status === "fulfilled" && r.value).length;
+      }
+
+      if (resendDelivered === 0 && smtpCredsReady && liveDispatchEmails.length > 0) {
+        usedSmtp = true;
+        smtpAttempted = liveDispatchEmails.length;
+        smtpDelivered = await sendViaSmtp(cfg, liveDispatchEmails, emailSubject, textBody, htmlBody, sub);
+      }
+
+      if (resendDelivered === 0 && smtpDelivered === 0 && resendCredsReady && liveDispatchEmails.length > 0 && !usedResend) {
+        usedResend = true;
+        resendAttempted = liveDispatchEmails.length;
+        const resArr = await Promise.allSettled(
+          liveDispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
+        );
+        resendDelivered = resArr.filter((r) => r.status === "fulfilled" && r.value).length;
+      }
+      emailsDelivered = resendDelivered + smtpDelivered;
     }
 
-    if (cfg.dispatchEmails.length > 0 && !usedSmtp && !usedResend) {
-      console.info(`[DISPATCH][EMAIL][DRY_RUN] to=${cfg.dispatchEmails.join(",")} subject=${JSON.stringify(emailSubject)}`);
+    if (configuredEmailTargets.length > 0 && !usedSmtp && !usedResend) {
+      console.info(
+        `[DISPATCH][EMAIL][DRY_RUN] to=${configuredEmailTargets.join(",")} subject=${JSON.stringify(emailSubject)}`
+      );
     }
-    return { emailsDelivered, usedSmtp, usedResend };
+    return { emailsDelivered, resendAttempted, resendDelivered, smtpAttempted, smtpDelivered, usedSmtp, usedResend };
   })();
 
   const smsJob = Promise.allSettled(cfg.techPhones.map((ph) => sendTwilioSms(cfg, ph, smsText)));
@@ -462,7 +532,10 @@ export async function dispatchToTeam(
   const smsLiveConfigured = Boolean(
     !cfg.dryRun && liveTechPhones.length > 0 && cfg.twilioSid && cfg.twilioAuthToken && normalizeUsE164(cfg.twilioFromNumber)
   );
-  const emailLiveConfigured = hasSmtp || hasResend;
+  const emailLiveConfigured =
+    (!cfg.dryRun && resendCredsReady && liveResendOverrides.length > 0) ||
+    (!cfg.dryRun && smtpCredsReady && liveSmtpOverrides.length > 0) ||
+    (!cfg.dryRun && liveDispatchEmails.length > 0 && (smtpCredsReady || resendCredsReady));
   const telegramLiveConfigured = Boolean(
     !cfg.dryRun && cfg.telegramBotToken && (cfg.telegramChatIds.length > 0 || cfg.adminTelegramChatId)
   );
@@ -484,14 +557,21 @@ export async function dispatchToTeam(
       ? "resend"
       : "dry_run";
 
+  const effectiveEmailAttempts =
+    emailRes.resendAttempted + emailRes.smtpAttempted || configuredEmailTargets.length;
+
   return {
     hasLiveChannel,
     totalDelivered,
     smsAttempted: cfg.techPhones.length,
     smsDelivered,
     smsMode,
-    emailsAttempted: cfg.dispatchEmails.length,
+    emailsAttempted: effectiveEmailAttempts,
     emailsDelivered: emailRes.emailsDelivered,
+    resendAttempted: emailRes.resendAttempted,
+    resendDelivered: emailRes.resendDelivered,
+    smtpAttempted: emailRes.smtpAttempted,
+    smtpDelivered: emailRes.smtpDelivered,
     emailMode,
     telegramDelivered,
     pushDelivered,

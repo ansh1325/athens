@@ -138,6 +138,8 @@ export async function POST(req: NextRequest) {
         smsDelivered: delivery.smsDelivered,
         emailsAttempted: delivery.emailsAttempted,
         emailsDelivered: delivery.emailsDelivered,
+        resendDelivered: delivery.resendDelivered,
+        smtpDelivered: delivery.smtpDelivered,
         telegramDelivered: delivery.telegramDelivered,
         pushDelivered: delivery.pushDelivered,
       },

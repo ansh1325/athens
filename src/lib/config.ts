@@ -10,6 +10,8 @@ export interface PortalConfig {
   publicBaseUrl: string;
   techPhones: string[];
   dispatchEmails: string[];
+  resendToEmails: string[];
+  smtpBackupEmails: string[];
   simulRingPhones: string[];
   directMissedCallMode: boolean;
   twilioSid: string;
@@ -36,6 +38,8 @@ interface RawClientOverride {
   logoUrl?: string;
   techPhones?: string | string[];
   dispatchEmails?: string | string[];
+  resendToEmails?: string | string[];
+  smtpBackupEmails?: string | string[];
   simulRingPhones?: string | string[];
   directMissedCallMode?: boolean;
   twilioFromNumber?: string;
@@ -100,6 +104,8 @@ export function getPortalConfig(slugInput?: unknown): PortalConfig {
     publicBaseUrl: (process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, ""),
     techPhones: parsePhoneList(process.env.TECH_PHONES || ""),
     dispatchEmails: parseEmailList(process.env.DISPATCH_EMAILS || ""),
+    resendToEmails: parseEmailList(process.env.RESEND_TO_EMAILS || ""),
+    smtpBackupEmails: parseEmailList(process.env.SMTP_BACKUP_EMAILS || ""),
     simulRingPhones: parsePhoneList(process.env.SIMUL_RING_PHONES || ""),
     directMissedCallMode: (process.env.DIRECT_MISSED_CALL_MODE || "true").toLowerCase() !== "false",
     twilioSid: (process.env.TWILIO_ACCOUNT_SID || "").trim(),
@@ -130,6 +136,12 @@ export function getPortalConfig(slugInput?: unknown): PortalConfig {
     techPhones: ov.techPhones !== undefined ? parseListField(ov.techPhones, parsePhoneList) : base.techPhones,
     dispatchEmails:
       ov.dispatchEmails !== undefined ? parseListField(ov.dispatchEmails, parseEmailList) : base.dispatchEmails,
+    resendToEmails:
+      ov.resendToEmails !== undefined ? parseListField(ov.resendToEmails, parseEmailList) : base.resendToEmails,
+    smtpBackupEmails:
+      ov.smtpBackupEmails !== undefined
+        ? parseListField(ov.smtpBackupEmails, parseEmailList)
+        : base.smtpBackupEmails,
     simulRingPhones:
       ov.simulRingPhones !== undefined ? parseListField(ov.simulRingPhones, parsePhoneList) : base.simulRingPhones,
     directMissedCallMode:
