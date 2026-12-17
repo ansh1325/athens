@@ -119,7 +119,7 @@ export function detectImageMimeAndValidate(buf: Buffer): { ok: true; mime: strin
     return { ok: false, error: "Empty image buffer" };
   }
   if (buf.length > MAX_IMAGE_BYTES) {
-    return { ok: false, error: "Image exceeds 1.2 MB limit" };
+    return { ok: false, error: "Image exceeds 950 KB limit" };
   }
   // JPEG: FF D8 FF
   if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {

@@ -50,6 +50,8 @@ interface RawClientOverride {
   simulRingPhones?: string | string[];
   directMissedCallMode?: boolean;
   twilioFromNumber?: string;
+  resendApiKey?: string;
+  resendFromEmail?: string;
   telegramChatId?: string;
   telegramChatIds?: string | string[];
   ntfyTopic?: string;
@@ -184,6 +186,8 @@ export function getPortalConfig(slugInput?: unknown): PortalConfig {
     directMissedCallMode:
       typeof ov.directMissedCallMode === "boolean" ? ov.directMissedCallMode : base.directMissedCallMode,
     twilioFromNumber: ov.twilioFromNumber ? ov.twilioFromNumber.trim() : base.twilioFromNumber,
+    resendApiKey: ov.resendApiKey !== undefined ? String(ov.resendApiKey).trim() : base.resendApiKey,
+    resendFromEmail: ov.resendFromEmail !== undefined ? stripHeaderInjection(ov.resendFromEmail, 160) : base.resendFromEmail,
     telegramChatIds:
       ov.telegramChatIds !== undefined
         ? parseListField(ov.telegramChatIds, parseChatIds)
