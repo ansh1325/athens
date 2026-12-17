@@ -58,6 +58,8 @@ async function main() {
       TWILIO_AUTH_TOKEN: TEST_TWILIO_TOKEN,
       VERIFY_TWILIO_SIGNATURE: "true",
       DIRECT_MISSED_CALL_MODE: "true",
+      DISPATCH_CHANNEL_MODE: "both",
+      TELEGRAM_MODE: "always",
       CLIENTS_CONFIG_JSON: JSON.stringify({
         "next-plumber": {
           companyName: "Next Plumber Co",
@@ -66,6 +68,24 @@ async function main() {
           logoUrl: "javascript:alert(1)",
           techPhones: "+14045550111",
           dispatchEmails: "team@nextplumber.example",
+        },
+        "sms-only-client": {
+          companyName: "SMS Plumbers LLC",
+          cityLabel: "Macon, GA",
+          officePhone: "(478) 555-0100",
+          dispatchMode: "sms",
+          telegramMode: "backup",
+          techPhones: "+14785550111",
+          dispatchEmails: "ignored@smsplumbers.example",
+        },
+        "email-only-client": {
+          companyName: "Email Plumbers LLC",
+          cityLabel: "Savannah, GA",
+          officePhone: "(912) 555-0100",
+          dispatchMode: "email",
+          telegramMode: "off",
+          techPhones: "+19125550111",
+          dispatchEmails: "dispatch@emailplumbers.example",
         },
       }),
     },
@@ -340,7 +360,62 @@ async function main() {
     assert.match(postSubXml, /escalated an urgent callback/);
     assert.doesNotMatch(postSubXml, /just texted a quick link/);
 
-    console.log("ALL VERIFICATION CHECKS PASSED (20/20)");
+    // 11. Channel modes (Full SMS / Full Email / Both + Telegram Always / Backup / Off) & Simul-Ring completed guard
+    const rSmsHealth = await fetch(`${BASE}/api/health?client=sms-only-client`);
+    assert.equal(rSmsHealth.status, 200);
+    const smsHealth = await rSmsHealth.json();
+    assert.equal(smsHealth.dispatchMode, "sms");
+    assert.equal(smsHealth.telegramMode, "backup");
+
+    const rSmsDispatch = await fetch(`${BASE}/api/dispatch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-forwarded-for": "10.0.0.56" },
+      body: JSON.stringify({
+        clientSlug: "sms-only-client",
+        phone: "(478) 555-0144",
+        address: "100 Cherry St, Macon, GA",
+        waterSource: "Burst Pipe / Plumbing Leak",
+      }),
+    });
+    assert.equal(rSmsDispatch.status, 200);
+    const smsDispatchJson = await rSmsDispatch.json();
+    assert.equal(smsDispatchJson.delivery.dispatchMode, "sms");
+    assert.equal(smsDispatchJson.delivery.telegramMode, "backup");
+    assert.equal(smsDispatchJson.delivery.smsAttempted, 1);
+    assert.equal(smsDispatchJson.delivery.emailsAttempted, 0);
+    assert.equal(smsDispatchJson.delivery.emailMode, "disabled");
+
+    const rEmailDispatch = await fetch(`${BASE}/api/dispatch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-forwarded-for": "10.0.0.57" },
+      body: JSON.stringify({
+        clientSlug: "email-only-client",
+        phone: "(912) 555-0144",
+        address: "200 Bay St, Savannah, GA",
+        waterSource: "Water Heater Failure",
+      }),
+    });
+    assert.equal(rEmailDispatch.status, 200);
+    const emailDispatchJson = await rEmailDispatch.json();
+    assert.equal(emailDispatchJson.delivery.dispatchMode, "email");
+    assert.equal(emailDispatchJson.delivery.telegramMode, "off");
+    assert.equal(emailDispatchJson.delivery.smsAttempted, 0);
+    assert.equal(emailDispatchJson.delivery.smsMode, "disabled");
+    assert.equal(emailDispatchJson.delivery.emailsAttempted, 1);
+
+    const answeredParams = { From: "+17065550133", DialCallStatus: "completed" };
+    const answeredSig = signTwilio(TEST_TWILIO_TOKEN, `${BASE}${repeatPath}`, answeredParams);
+    const rAnswered = await fetch(`${BASE}${repeatPath}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "x-twilio-signature": answeredSig },
+      body: new URLSearchParams(answeredParams).toString(),
+    });
+    assert.equal(rAnswered.status, 200);
+    const answeredXml = await rAnswered.text();
+    assert.match(answeredXml, /<Response\/>/);
+    assert.doesNotMatch(answeredXml, /just texted a quick link/);
+
+    console.log("ALL VERIFICATION CHECKS PASSED (24/24)");
   } finally {
     if (process.platform === "win32" && srv.pid) {
       spawnSync("taskkill", ["/pid", String(srv.pid), "/T", "/F"], { stdio: "ignore" });

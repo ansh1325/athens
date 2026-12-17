@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { claimMissedCallSmsSlot, getRecentSubmission } from "@/lib/callState";
 import { getPortalConfig } from "@/lib/config";
-import { sendTwilioSms, sendViaTelegramText } from "@/lib/notify";
+import { dispatchToTeam, sendTwilioSms, sendViaTelegramText } from "@/lib/notify";
 import { escapeXml, normalizeUsE164, verifyTwilioSignature } from "@/lib/security";
 
 export async function POST(req: NextRequest) {
@@ -47,6 +47,14 @@ export async function POST(req: NextRequest) {
   const fromSelfE164 = normalizeUsE164(cfg.twilioFromNumber);
   const ringTargets = cfg.simulRingPhones.filter((p) => p !== fromSelfE164).slice(0, 10);
 
+  // When Simul-Ring finishes an answered call, Twilio posts DialCallStatus=completed to action URL: exit silently.
+  if (callStatus === "completed" || callStatus === "answered") {
+    return new NextResponse(`<?xml version="1.0" encoding="UTF-8"?><Response/>`, {
+      status: 200,
+      headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+
   const isMissed =
     ["busy", "no-answer", "failed", "canceled"].includes(callStatus) ||
     ["missed", "direct", "forward"].includes(modeParam) ||
@@ -70,14 +78,36 @@ export async function POST(req: NextRequest) {
           `Caller: ${callerE164} | Address: ${recentSub.address} | ` +
           `Repeat Call #${recentSub.repeatCallsAfterSubmit} — CALL BACK NOW.`;
 
-        const urgentTasks: Promise<unknown>[] = cfg.techPhones.map((techPhone) =>
-          sendTwilioSms(cfg, techPhone, urgentAlert)
-        );
-        if (cfg.telegramChatIds.length > 0) {
-          urgentTasks.push(sendViaTelegramText(cfg, urgentAlert));
-        }
-        if (cfg.logMissedCallsToAdmin && cfg.adminTelegramChatId) {
-          urgentTasks.push(sendViaTelegramText(cfg, urgentAlert, [cfg.adminTelegramChatId]));
+        const urgentTasks: Promise<unknown>[] = [];
+        if (cfg.dispatchChannelMode !== "sms") {
+          // Email-mode or both: ensure email dispatch (and backup Telegram if primary fails) gets urgent callback
+          urgentTasks.push(
+            dispatchToTeam(cfg, {
+              dispatchId: recentSub.dispatchId,
+              companyName: cfg.companyName,
+              callerPhone: callerE164,
+              address: recentSub.address,
+              waterSource: "URGENT REPEAT CALL — CALLBACK NEEDED NOW",
+              notes: `Caller called again (#${recentSub.repeatCallsAfterSubmit} after form submit). Prioritize immediate callback.`,
+              photos: [],
+            })
+          );
+        } else {
+          // SMS-only mode: text techPhones directly and fall back to Telegram only if SMS did not deliver
+          const smsPromises = cfg.techPhones.map((techPhone) => sendTwilioSms(cfg, techPhone, urgentAlert));
+          const smsResults = await Promise.allSettled(smsPromises);
+          const anySmsSent = smsResults.some((r) => r.status === "fulfilled" && r.value.ok);
+          if (
+            cfg.telegramMode === "always" ||
+            (cfg.telegramMode === "backup" && !anySmsSent)
+          ) {
+            if (cfg.telegramChatIds.length > 0) {
+              urgentTasks.push(sendViaTelegramText(cfg, urgentAlert, cfg.telegramChatIds));
+            }
+          }
+          if (cfg.logMissedCallsToAdmin && cfg.adminTelegramChatId && cfg.telegramMode !== "off") {
+            urgentTasks.push(sendViaTelegramText(cfg, urgentAlert, [cfg.adminTelegramChatId]));
+          }
         }
         await Promise.allSettled(urgentTasks);
 
@@ -99,17 +129,17 @@ export async function POST(req: NextRequest) {
           `[REPEAT MISSED CALL] ${cfg.companyName}${lineTag ? ` (Line: ${lineTag})` : ""} | ` +
           `Caller: ${callerE164} | Attempt #${smsSlot.callCount} in 20m (intake link already sent; no duplicate SMS).`;
         const repeatTasks: Promise<unknown>[] = [];
-        if (cfg.telegramChatIds.length > 0) {
-          repeatTasks.push(sendViaTelegramText(cfg, repeatAlert));
+        if (cfg.telegramMode === "always" && cfg.telegramChatIds.length > 0) {
+          repeatTasks.push(sendViaTelegramText(cfg, repeatAlert, cfg.telegramChatIds));
         }
-        if (cfg.logMissedCallsToAdmin && cfg.adminTelegramChatId) {
+        if (cfg.logMissedCallsToAdmin && cfg.adminTelegramChatId && cfg.telegramMode !== "off") {
           repeatTasks.push(sendViaTelegramText(cfg, repeatAlert, [cfg.adminTelegramChatId]));
         }
         await Promise.allSettled(repeatTasks);
 
         const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Say voice="Polly.Matthew">Thanks for calling ${safeCompany} again. We texted your mobile a moment ago with a quick link for your address and photos. Please tap that link in your text messages—once you hit send, our on-call crew gets alerted immediately.</Say>
+  <Say voice="Polly.Matthew">Thanks for calling ${safeCompany} again. We texted your mobile a moment ago with a quick link for your address and photos. Please tap that link in your text messages, once you hit send, our on-call crew gets alerted immediately.</Say>
 </Response>`;
         return new NextResponse(twiml, {
           status: 200,
@@ -123,7 +153,7 @@ export async function POST(req: NextRequest) {
         `Hi, this is ${cfg.companyName} Dispatch. ` +
         `Sorry we missed your call - tap here to send your address and photo(s) so our on-call tech can respond fast: ${intakeLink} Reply STOP to opt out.`;
       const smsRes = await sendTwilioSms(cfg, callerE164, smsBody);
-      if (cfg.logMissedCallsToAdmin && cfg.adminTelegramChatId) {
+      if (cfg.logMissedCallsToAdmin && cfg.adminTelegramChatId && cfg.telegramMode !== "off") {
         await sendViaTelegramText(
           cfg,
           `[MISSED CALL CAUGHT] ${cfg.companyName}${lineTag ? ` (Line: ${lineTag})` : ""} | Caller: ${callerE164} | Auto-SMS: ${smsRes.ok ? "SENT" : smsRes.mode}`,
@@ -142,14 +172,21 @@ export async function POST(req: NextRequest) {
     }
 
     // Anonymous / blocked caller ID: cannot SMS back, notify team alert if configured and ask caller to unblock/reach out
-    const anonTargets = Array.from(
-      new Set([...cfg.telegramChatIds, ...(cfg.adminTelegramChatId ? [cfg.adminTelegramChatId] : [])])
-    );
-    await sendViaTelegramText(
-      cfg,
-      `Missed call from blocked/unknown caller ID for ${cfg.companyName} (SMS could not auto-send without caller number).`,
-      anonTargets
-    );
+    if (cfg.telegramMode !== "off") {
+      const anonTargets = Array.from(
+        new Set([
+          ...(cfg.telegramMode === "always" ? cfg.telegramChatIds : []),
+          ...(cfg.adminTelegramChatId ? [cfg.adminTelegramChatId] : []),
+        ])
+      );
+      if (anonTargets.length > 0) {
+        await sendViaTelegramText(
+          cfg,
+          `Missed call from blocked/unknown caller ID for ${cfg.companyName} (SMS could not auto-send without caller number).`,
+          anonTargets
+        );
+      }
+    }
     const twimlAnon = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Say voice="Polly.Matthew">Thanks for calling ${safeCompany}. Our crew is currently on another emergency line. Please call back from a non-blocked number or reach us online so we can text you an instant dispatch link.</Say>

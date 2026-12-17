@@ -1,8 +1,13 @@
 import { parseEmailList, parsePhoneList, sanitizeImageUrl, stripHeaderInjection } from "./security";
 
+export type DispatchChannelMode = "both" | "sms" | "email";
+export type TelegramMode = "always" | "backup" | "off";
+
 export interface PortalConfig {
   clientSlug: string;
   dryRun: boolean;
+  dispatchChannelMode: DispatchChannelMode;
+  telegramMode: TelegramMode;
   companyName: string;
   cityLabel: string;
   officePhone: string;
@@ -32,6 +37,8 @@ export interface PortalConfig {
 }
 
 interface RawClientOverride {
+  dispatchMode?: string;
+  telegramMode?: string;
   companyName?: string;
   cityLabel?: string;
   officePhone?: string;
@@ -44,7 +51,20 @@ interface RawClientOverride {
   directMissedCallMode?: boolean;
   twilioFromNumber?: string;
   telegramChatId?: string;
+  telegramChatIds?: string | string[];
   ntfyTopic?: string;
+}
+
+function parseDispatchMode(raw: unknown, fallback: DispatchChannelMode = "both"): DispatchChannelMode {
+  const v = String(raw ?? "").trim().toLowerCase();
+  if (v === "sms" || v === "email" || v === "both") return v;
+  return fallback;
+}
+
+function parseTelegramMode(raw: unknown, fallback: TelegramMode = "always"): TelegramMode {
+  const v = String(raw ?? "").trim().toLowerCase();
+  if (v === "always" || v === "backup" || v === "off") return v;
+  return fallback;
 }
 
 function normalizeSlug(raw: unknown): string {
@@ -96,7 +116,10 @@ export function getPortalConfig(slugInput?: unknown): PortalConfig {
 
   const rawPublic = (process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
   const isLocalPublic = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(rawPublic);
-  const vercelHost = (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "").trim().replace(/\/+$/, "");
+  const vercelHost = (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "");
   const resolvedPublicBase =
     rawPublic && !(process.env.VERCEL === "1" && isLocalPublic)
       ? rawPublic
@@ -107,6 +130,8 @@ export function getPortalConfig(slugInput?: unknown): PortalConfig {
   const base: PortalConfig = {
     clientSlug: cleanSlug || "default",
     dryRun: (process.env.DISPATCH_DRY_RUN || "false").toLowerCase() === "true",
+    dispatchChannelMode: parseDispatchMode(process.env.DISPATCH_CHANNEL_MODE || process.env.DISPATCH_MODE, "both"),
+    telegramMode: parseTelegramMode(process.env.TELEGRAM_MODE, "always"),
     companyName: (process.env.NEXT_PUBLIC_COMPANY_NAME || "Athens Plumbing & Well Service").trim(),
     cityLabel: (process.env.NEXT_PUBLIC_CITY_LABEL || "Athens, GA").trim(),
     officePhone: (process.env.NEXT_PUBLIC_OFFICE_PHONE || "(706) 555-0194").trim(),
@@ -139,6 +164,8 @@ export function getPortalConfig(slugInput?: unknown): PortalConfig {
 
   return {
     ...base,
+    dispatchChannelMode: ov.dispatchMode !== undefined ? parseDispatchMode(ov.dispatchMode, base.dispatchChannelMode) : base.dispatchChannelMode,
+    telegramMode: ov.telegramMode !== undefined ? parseTelegramMode(ov.telegramMode, base.telegramMode) : base.telegramMode,
     companyName: ov.companyName ? stripHeaderInjection(ov.companyName, 100) : base.companyName,
     cityLabel: ov.cityLabel ? stripHeaderInjection(ov.cityLabel, 80) : base.cityLabel,
     officePhone: ov.officePhone ? stripHeaderInjection(ov.officePhone, 40) : base.officePhone,
@@ -157,7 +184,12 @@ export function getPortalConfig(slugInput?: unknown): PortalConfig {
     directMissedCallMode:
       typeof ov.directMissedCallMode === "boolean" ? ov.directMissedCallMode : base.directMissedCallMode,
     twilioFromNumber: ov.twilioFromNumber ? ov.twilioFromNumber.trim() : base.twilioFromNumber,
-    telegramChatIds: ov.telegramChatId !== undefined ? parseChatIds(ov.telegramChatId) : base.telegramChatIds,
+    telegramChatIds:
+      ov.telegramChatIds !== undefined
+        ? parseListField(ov.telegramChatIds, parseChatIds)
+        : ov.telegramChatId !== undefined
+        ? parseChatIds(ov.telegramChatId)
+        : base.telegramChatIds,
     ntfyTopic: ov.ntfyTopic ? ov.ntfyTopic.trim() : base.ntfyTopic,
   };
 }

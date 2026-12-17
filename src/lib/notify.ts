@@ -22,16 +22,18 @@ export interface DispatchSubmission {
 export interface DispatchDeliveryReport {
   hasLiveChannel: boolean;
   totalDelivered: number;
+  dispatchMode: PortalConfig["dispatchChannelMode"];
+  telegramMode: PortalConfig["telegramMode"];
   smsAttempted: number;
   smsDelivered: number;
-  smsMode: "live" | "dry_run" | "unconfigured";
+  smsMode: "live" | "dry_run" | "unconfigured" | "disabled";
   emailsAttempted: number;
   emailsDelivered: number;
   resendAttempted: number;
   resendDelivered: number;
   smtpAttempted: number;
   smtpDelivered: number;
-  emailMode: "smtp" | "resend" | "smtp+resend" | "dry_run";
+  emailMode: "smtp" | "resend" | "smtp+resend" | "dry_run" | "disabled";
   telegramDelivered: boolean;
   pushDelivered: boolean;
 }
@@ -86,20 +88,22 @@ export async function sendTwilioSms(
 
 async function sendViaResend(
   cfg: PortalConfig,
-  toEmail: string,
+  toEmails: string[],
   subject: string,
   textBody: string,
   htmlBody: string,
   sub: DispatchSubmission
 ): Promise<{ ok: boolean; errorDetail?: string }> {
-  if (cfg.dryRun || isReservedTestEmail(toEmail) || !cfg.resendApiKey) return { ok: false };
+  const safeRecipients = toEmails.filter((em) => !isReservedTestEmail(em)).slice(0, 50);
+  if (cfg.dryRun || safeRecipients.length === 0 || !cfg.resendApiKey) return { ok: false };
   const fromAddr = cfg.resendFromEmail || "Dispatch Alerts <onboarding@resend.dev>";
+  const targetLabel = safeRecipients.join(", ");
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 6000);
   try {
     const payload: Record<string, unknown> = {
       from: fromAddr,
-      to: [toEmail],
+      to: safeRecipients,
       subject,
       text: textBody,
       html: htmlBody,
@@ -128,18 +132,62 @@ async function sendViaResend(
       } catch {
         // plain text error response
       }
-      const errorDetail = `Resend -> ${toEmail} HTTP ${resp.status}: ${msg}`;
+      const errorDetail = `Resend -> ${targetLabel} HTTP ${resp.status}: ${msg}`;
       console.error(`[DISPATCH][RESEND][ERR] ${errorDetail}`);
       return { ok: false, errorDetail };
     }
     return { ok: true };
   } catch (err) {
-    const errorDetail = `Resend -> ${toEmail}: ${err instanceof Error ? err.message : String(err)}`;
+    const errorDetail = `Resend -> ${targetLabel}: ${err instanceof Error ? err.message : String(err)}`;
     console.error(`[DISPATCH][RESEND][EX] ${errorDetail}`);
     return { ok: false, errorDetail };
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function sendResendBatch(
+  cfg: PortalConfig,
+  targets: string[],
+  subject: string,
+  textBody: string,
+  htmlBody: string,
+  sub: DispatchSubmission
+): Promise<{ delivered: number; failedTargets: string[]; errors: string[] }> {
+  if (cfg.dryRun || !cfg.resendApiKey || targets.length === 0) {
+    return { delivered: 0, failedTargets: [], errors: [] };
+  }
+  // When a custom verified domain is set in RESEND_FROM_EMAIL, deliver to all targets in one API call
+  // so multi-tech DISPATCH_EMAILS never trip Resend's 2 req/sec free-tier rate limit.
+  if (cfg.resendFromEmail && targets.length > 1) {
+    const res = await sendViaResend(cfg, targets, subject, textBody, htmlBody, sub);
+    if (res.ok) {
+      return { delivered: targets.length, failedTargets: [], errors: [] };
+    }
+    return {
+      delivered: 0,
+      failedTargets: targets,
+      errors: res.errorDetail ? [res.errorDetail] : [],
+    };
+  }
+
+  let delivered = 0;
+  const failedTargets: string[] = [];
+  const errors: string[] = [];
+  const resArr = await Promise.allSettled(
+    targets.map((em) => sendViaResend(cfg, [em], subject, textBody, htmlBody, sub))
+  );
+  resArr.forEach((r, idx) => {
+    if (r.status === "fulfilled" && r.value.ok) {
+      delivered += 1;
+    } else {
+      failedTargets.push(targets[idx]);
+      if (r.status === "fulfilled" && r.value.errorDetail) {
+        errors.push(r.value.errorDetail);
+      }
+    }
+  });
+  return { delivered, failedTargets, errors };
 }
 
 async function sendViaSmtp(
@@ -407,11 +455,10 @@ export async function dispatchToTeam(
     new Set([...cfg.dispatchEmails, ...cfg.resendToEmails, ...cfg.smtpBackupEmails])
   );
   const hasExplicitSplit = liveResendOverrides.length > 0 || liveSmtpOverrides.length > 0;
-  const smtpCredsReady = Boolean(!cfg.dryRun && cfg.smtpUser && cfg.smtpPass);
-  const resendCredsReady = Boolean(!cfg.dryRun && cfg.resendApiKey);
-
-  const hasSmtp = smtpCredsReady && (liveSmtpOverrides.length > 0 || liveDispatchEmails.length > 0 || liveResendOverrides.length > 0);
-  const hasResend = resendCredsReady && (liveResendOverrides.length > 0 || liveDispatchEmails.length > 0);
+  const allowSms = cfg.dispatchChannelMode !== "email";
+  const allowEmail = cfg.dispatchChannelMode !== "sms";
+  const smtpCredsReady = Boolean(allowEmail && !cfg.dryRun && cfg.smtpUser && cfg.smtpPass);
+  const resendCredsReady = Boolean(allowEmail && !cfg.dryRun && cfg.resendApiKey);
 
   const emailJob = (async () => {
     let emailsDelivered = 0;
@@ -422,6 +469,10 @@ export async function dispatchToTeam(
     let usedSmtp = false;
     let usedResend = false;
     const errors: string[] = [];
+
+    if (!allowEmail) {
+      return { emailsDelivered, resendAttempted, resendDelivered, smtpAttempted, smtpDelivered, usedSmtp, usedResend, errors };
+    }
 
     if (hasExplicitSplit) {
       const resendTargets = Array.from(
@@ -443,19 +494,10 @@ export async function dispatchToTeam(
         usedResend = true;
         resendAttempted = resendTargets.length;
         jobs.push(
-          Promise.allSettled(
-            resendTargets.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
-          ).then((resArr) => {
-            resArr.forEach((r, idx) => {
-              if (r.status === "fulfilled" && r.value.ok) {
-                resendDelivered += 1;
-              } else {
-                failedResendTargets.add(resendTargets[idx]);
-                if (r.status === "fulfilled" && r.value.errorDetail) {
-                  errors.push(r.value.errorDetail);
-                }
-              }
-            });
+          sendResendBatch(cfg, resendTargets, emailSubject, textBody, htmlBody, sub).then((r) => {
+            resendDelivered = r.delivered;
+            r.failedTargets.forEach((em) => failedResendTargets.add(em));
+            errors.push(...r.errors);
           })
         );
       }
@@ -486,25 +528,22 @@ export async function dispatchToTeam(
       }
       emailsDelivered = resendDelivered + smtpDelivered;
     } else {
+      let smtpTargets: string[] = [];
       if (resendCredsReady && liveDispatchEmails.length > 0 && (cfg.resendFromEmail || !smtpCredsReady)) {
         usedResend = true;
         resendAttempted = liveDispatchEmails.length;
-        const resArr = await Promise.allSettled(
-          liveDispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
-        );
-        for (const r of resArr) {
-          if (r.status === "fulfilled" && r.value.ok) {
-            resendDelivered += 1;
-          } else if (r.status === "fulfilled" && r.value.errorDetail) {
-            errors.push(r.value.errorDetail);
-          }
-        }
+        const rResend = await sendResendBatch(cfg, liveDispatchEmails, emailSubject, textBody, htmlBody, sub);
+        resendDelivered = rResend.delivered;
+        smtpTargets = rResend.failedTargets;
+        errors.push(...rResend.errors);
+      } else {
+        smtpTargets = liveDispatchEmails;
       }
 
-      if (resendDelivered === 0 && smtpCredsReady && liveDispatchEmails.length > 0) {
+      if (smtpTargets.length > 0 && smtpCredsReady) {
         usedSmtp = true;
-        smtpAttempted = liveDispatchEmails.length;
-        const rSmtp = await sendViaSmtp(cfg, liveDispatchEmails, emailSubject, textBody, htmlBody, sub);
+        smtpAttempted = smtpTargets.length;
+        const rSmtp = await sendViaSmtp(cfg, smtpTargets, emailSubject, textBody, htmlBody, sub);
         smtpDelivered = rSmtp.sent;
         errors.push(...rSmtp.errors);
       }
@@ -512,16 +551,9 @@ export async function dispatchToTeam(
       if (resendDelivered === 0 && smtpDelivered === 0 && resendCredsReady && liveDispatchEmails.length > 0 && !usedResend) {
         usedResend = true;
         resendAttempted = liveDispatchEmails.length;
-        const resArr = await Promise.allSettled(
-          liveDispatchEmails.map((em) => sendViaResend(cfg, em, emailSubject, textBody, htmlBody, sub))
-        );
-        for (const r of resArr) {
-          if (r.status === "fulfilled" && r.value.ok) {
-            resendDelivered += 1;
-          } else if (r.status === "fulfilled" && r.value.errorDetail) {
-            errors.push(r.value.errorDetail);
-          }
-        }
+        const rResend = await sendResendBatch(cfg, liveDispatchEmails, emailSubject, textBody, htmlBody, sub);
+        resendDelivered = rResend.delivered;
+        errors.push(...rResend.errors);
       }
       emailsDelivered = resendDelivered + smtpDelivered;
     }
@@ -534,8 +566,11 @@ export async function dispatchToTeam(
     return { emailsDelivered, resendAttempted, resendDelivered, smtpAttempted, smtpDelivered, usedSmtp, usedResend, errors };
   })();
 
-  const smsJob = Promise.allSettled(cfg.techPhones.map((ph) => sendTwilioSms(cfg, ph, smsText)));
-  const telegramJob = sendViaTelegram(cfg, sub, telegramText);
+  const smsJob = allowSms
+    ? Promise.allSettled(cfg.techPhones.map((ph) => sendTwilioSms(cfg, ph, smsText)))
+    : Promise.resolve([] as PromiseSettledResult<{ ok: boolean; mode: "live" | "dry_run" | "error"; detail?: string }>[]);
+  const telegramJob =
+    cfg.telegramMode === "always" ? sendViaTelegram(cfg, sub, telegramText) : Promise.resolve(false);
   const pushJob = (async () => {
     if (cfg.dryRun || !cfg.ntfyTopic) return false;
     const ac = new AbortController();
@@ -559,36 +594,61 @@ export async function dispatchToTeam(
     }
   })();
 
-  // Run all notification transports in parallel to stay well under Vercel 10s serverless limits
-  const [smsResults, emailRes, telegramDelivered, pushDelivered] = await Promise.all([
+  // Run configured notification transports in parallel to stay well under Vercel 10s serverless limits
+  const [smsResults, emailRes, parallelTelegramDelivered, pushDelivered] = await Promise.all([
     smsJob,
     emailJob,
     telegramJob,
     pushJob,
   ]);
 
-  if (!cfg.dryRun && emailRes.errors.length > 0 && cfg.adminTelegramChatId) {
+  let smsDelivered = 0;
+  const smsErrors: string[] = [];
+  for (const r of smsResults) {
+    if (r.status === "fulfilled" && r.value.ok) {
+      smsDelivered += 1;
+    } else if (r.status === "fulfilled" && r.value.mode === "error" && r.value.detail) {
+      smsErrors.push(`SMS error: ${r.value.detail}`);
+    }
+  }
+
+  let telegramDelivered = parallelTelegramDelivered;
+  const primaryDelivered = smsDelivered + emailRes.emailsDelivered;
+  if (cfg.telegramMode === "backup" && primaryDelivered === 0) {
+    telegramDelivered = await sendViaTelegram(
+      cfg,
+      sub,
+      `[BACKUP DISPATCH - NO PRIMARY EMAIL/SMS]\n${telegramText}`
+    );
+  }
+
+  const allErrors = [...emailRes.errors, ...smsErrors];
+  if (!cfg.dryRun && allErrors.length > 0 && cfg.adminTelegramChatId && cfg.telegramMode !== "off") {
     await sendViaTelegramText(
       cfg,
-      `[EMAIL DELIVERY WARNING] ${safeCompany} (${sub.dispatchId})\n${emailRes.errors.join("\n")}`,
+      `[DISPATCH DELIVERY WARNING] ${safeCompany} (${sub.dispatchId})\n${allErrors.join("\n")}`,
       [cfg.adminTelegramChatId]
     ).catch(() => false);
   }
 
-  let smsDelivered = 0;
-  for (const r of smsResults) {
-    if (r.status === "fulfilled" && r.value.ok) smsDelivered += 1;
-  }
-
   const smsLiveConfigured = Boolean(
-    !cfg.dryRun && liveTechPhones.length > 0 && cfg.twilioSid && cfg.twilioAuthToken && normalizeUsE164(cfg.twilioFromNumber)
+    allowSms &&
+      !cfg.dryRun &&
+      liveTechPhones.length > 0 &&
+      cfg.twilioSid &&
+      cfg.twilioAuthToken &&
+      normalizeUsE164(cfg.twilioFromNumber)
   );
   const emailLiveConfigured =
-    (!cfg.dryRun && resendCredsReady && liveResendOverrides.length > 0) ||
-    (!cfg.dryRun && smtpCredsReady && liveSmtpOverrides.length > 0) ||
-    (!cfg.dryRun && liveDispatchEmails.length > 0 && (smtpCredsReady || resendCredsReady));
+    allowEmail &&
+    ((!cfg.dryRun && resendCredsReady && liveResendOverrides.length > 0) ||
+      (!cfg.dryRun && smtpCredsReady && liveSmtpOverrides.length > 0) ||
+      (!cfg.dryRun && liveDispatchEmails.length > 0 && (smtpCredsReady || resendCredsReady)));
   const telegramLiveConfigured = Boolean(
-    !cfg.dryRun && cfg.telegramBotToken && (cfg.telegramChatIds.length > 0 || cfg.adminTelegramChatId)
+    !cfg.dryRun &&
+      cfg.telegramMode !== "off" &&
+      cfg.telegramBotToken &&
+      (cfg.telegramChatIds.length > 0 || cfg.adminTelegramChatId)
   );
   const pushLiveConfigured = Boolean(!cfg.dryRun && cfg.ntfyTopic);
 
@@ -597,24 +657,33 @@ export async function dispatchToTeam(
   const totalDelivered =
     smsDelivered + emailRes.emailsDelivered + (telegramDelivered ? 1 : 0) + (pushDelivered ? 1 : 0);
 
-  const smsMode: DispatchDeliveryReport["smsMode"] =
-    cfg.techPhones.length === 0 ? "unconfigured" : smsLiveConfigured ? "live" : "dry_run";
-  const emailMode: DispatchDeliveryReport["emailMode"] =
-    emailRes.usedSmtp && emailRes.usedResend
-      ? "smtp+resend"
-      : emailRes.usedSmtp
-      ? "smtp"
-      : emailRes.usedResend
-      ? "resend"
-      : "dry_run";
+  const smsMode: DispatchDeliveryReport["smsMode"] = !allowSms
+    ? "disabled"
+    : cfg.techPhones.length === 0
+    ? "unconfigured"
+    : smsLiveConfigured
+    ? "live"
+    : "dry_run";
+  const emailMode: DispatchDeliveryReport["emailMode"] = !allowEmail
+    ? "disabled"
+    : emailRes.usedSmtp && emailRes.usedResend
+    ? "smtp+resend"
+    : emailRes.usedSmtp
+    ? "smtp"
+    : emailRes.usedResend
+    ? "resend"
+    : "dry_run";
 
-  const effectiveEmailAttempts =
-    emailRes.resendAttempted + emailRes.smtpAttempted || configuredEmailTargets.length;
+  const effectiveEmailAttempts = !allowEmail
+    ? 0
+    : emailRes.resendAttempted + emailRes.smtpAttempted || configuredEmailTargets.length;
 
   return {
     hasLiveChannel,
     totalDelivered,
-    smsAttempted: cfg.techPhones.length,
+    dispatchMode: cfg.dispatchChannelMode,
+    telegramMode: cfg.telegramMode,
+    smsAttempted: allowSms ? cfg.techPhones.length : 0,
     smsDelivered,
     smsMode,
     emailsAttempted: effectiveEmailAttempts,

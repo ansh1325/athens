@@ -151,13 +151,15 @@ export default function DispatchForm({
   const [errorMsg, setErrorMsg] = useState("");
   const [submittedId, setSubmittedId] = useState("");
 
+  const draftStorageKey = `dispatch_form_draft_${clientSlug || "default"}_v1`;
+
   useEffect(() => {
     const qPhone = searchParams.get("phone")?.trim() || "";
     const qAddr = searchParams.get("address")?.trim() || "";
     const qCo = searchParams.get("company")?.trim() || "";
     let restored: { phone?: string; address?: string; waterSource?: string; notes?: string } = {};
     try {
-      const raw = window.sessionStorage.getItem("dispatch_form_draft_v1");
+      const raw = window.sessionStorage.getItem(draftStorageKey);
       if (raw) restored = JSON.parse(raw) as typeof restored;
     } catch {
       // ignore storage access issues
@@ -169,22 +171,22 @@ export default function DispatchForm({
       setWaterSource(restored.waterSource);
     }
     if (restored.notes) setNotes(restored.notes);
-  }, [searchParams]);
+  }, [searchParams, draftStorageKey]);
 
   useEffect(() => {
     try {
       if (submittedId) {
-        window.sessionStorage.removeItem("dispatch_form_draft_v1");
+        window.sessionStorage.removeItem(draftStorageKey);
       } else if (phone || address || notes) {
         window.sessionStorage.setItem(
-          "dispatch_form_draft_v1",
+          draftStorageKey,
           JSON.stringify({ phone, address, waterSource, notes })
         );
       }
     } catch {
       // ignore storage quota errors
     }
-  }, [phone, address, waterSource, notes, submittedId]);
+  }, [phone, address, waterSource, notes, submittedId, draftStorageKey]);
 
   const officeTelDigits = officePhone.replace(/\D/g, "");
   const officeTelHref = officeTelDigits
@@ -339,16 +341,18 @@ export default function DispatchForm({
           </div>
         </div>
 
-        <div className="pt-1 text-xs text-slate-500">
-          Active safety hazard (water still gushing)?{" "}
-          <a
-            href={officeTelHref}
-            className="inline-flex items-center gap-1 text-slate-300 hover:text-white underline font-semibold transition"
-          >
-            <Phone className="w-3 h-3 text-emerald-400" />
-            Call {officePhone}
-          </a>
-        </div>
+        {officeTelHref !== "#" && (
+          <div className="pt-1 text-xs text-slate-500">
+            Active safety hazard (water still gushing)?{" "}
+            <a
+              href={officeTelHref}
+              className="inline-flex items-center gap-1 text-slate-300 hover:text-white underline font-semibold transition"
+            >
+              <Phone className="w-3 h-3 text-emerald-400" />
+              Call {officePhone}
+            </a>
+          </div>
+        )}
       </div>
     );
   }
@@ -383,13 +387,15 @@ export default function DispatchForm({
             <p className="text-xs text-slate-400 truncate">{cityLabel}</p>
           </div>
         </div>
-        <a
-          href={officeTelHref}
-          className="shrink-0 inline-flex items-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-2 rounded-xl font-bold border border-slate-700 transition"
-        >
-          <Phone className="w-3.5 h-3.5 text-emerald-400" />
-          Call Line
-        </a>
+        {officeTelHref !== "#" && (
+          <a
+            href={officeTelHref}
+            className="shrink-0 inline-flex items-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-2 rounded-xl font-bold border border-slate-700 transition"
+          >
+            <Phone className="w-3.5 h-3.5 text-emerald-400" />
+            Call Line
+          </a>
+        )}
       </header>
 
       <div className="space-y-1">
@@ -404,9 +410,11 @@ export default function DispatchForm({
           <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <div>{errorMsg}</div>
-            <a href={officeTelHref} className="inline-block font-bold underline text-white">
-              Tap to call {officePhone} directly
-            </a>
+            {officeTelHref !== "#" && (
+              <a href={officeTelHref} className="inline-block font-bold underline text-white">
+                Tap to call {officePhone} directly
+              </a>
+            )}
           </div>
         </div>
       )}

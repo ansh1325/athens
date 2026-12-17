@@ -137,6 +137,10 @@ export async function POST(req: NextRequest) {
       dispatchId,
       delivery: {
         photosCount: parsedPhotos.photos.length,
+        dispatchMode: delivery.dispatchMode,
+        telegramMode: delivery.telegramMode,
+        smsMode: delivery.smsMode,
+        emailMode: delivery.emailMode,
         smsAttempted: delivery.smsAttempted,
         smsDelivered: delivery.smsDelivered,
         emailsAttempted: delivery.emailsAttempted,
